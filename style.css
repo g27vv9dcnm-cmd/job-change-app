@@ -534,3 +534,25 @@ body.is-sorting .fab { opacity: 0.25; pointer-events: none; }
 .prep-label-row .label { white-space: nowrap; }
 .label-btns { flex-wrap: wrap; justify-content: flex-end; }
 .detail .fold-toggle { padding: 4px 12px; min-height: 0; font-size: 13px; }
+
+/* ---------- 深掘り（お題ごとの深掘り質問と答え） ---------- */
+.deep-box { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 2px; }
+.deep-toggle { font-size: 13px; padding: 4px 12px; min-height: 0; }
+.deep-toggle::before { content: '▸ '; color: var(--muted); }
+.deep-box.is-open > .deep-toggle::before { content: '▾ '; }
+.deep-panel, .deep-list { align-self: stretch; border-left: 3px solid var(--border); padding-left: 10px; display: flex; flex-direction: column; gap: 10px; }
+.deep-panel[hidden], .deep-list[hidden] { display: none; }
+.deep-rows { display: flex; flex-direction: column; gap: 10px; }
+.deep-row { border: 1px solid var(--border); border-radius: 10px; padding: 8px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
+.deep-row .rich-input, .deep-row textarea { background: var(--surface); }
+.deep-row .deep-q-input { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); resize: none; font: inherit; font-weight: 600; line-height: 1.5; color: var(--text); width: 100%; box-sizing: border-box; overflow-y: hidden; }
+.deep-row .rich-input.deep-a-input { min-height: 72px; padding: 8px 10px; border-radius: 8px; }
+.deep-row.is-dragging { box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22); position: relative; z-index: 5; }
+.deep-grip { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; color: var(--muted); }
+.deep-row.is-dragging > .qa-row-head .deep-grip { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.deep-tag { display: inline-block; font-size: 11px; font-weight: 700; color: var(--muted); }
+.deep-list { margin: 0; list-style: none; }
+.deep-item { display: flex; flex-direction: column; gap: 4px; }
+.deep-q { font-weight: 600; display: flex; gap: 6px; align-items: baseline; word-break: break-word; }
+.deep-level-2 .deep-row { background: var(--surface); }
+.deep-level-2 .deep-row .rich-input, .deep-level-2 .deep-row textarea { background: var(--bg); }

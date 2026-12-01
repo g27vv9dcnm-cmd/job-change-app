@@ -15,6 +15,10 @@ export const NAME_MAX = 100;
 export const FIELD_TITLE_MAX = 50;
 /** 「面接で話すこと」のお題の長さの上限 */
 export const PREP_TOPIC_MAX = 100;
+/** 深掘り質問の長さの上限 */
+export const DEEP_Q_MAX = 200;
+/** 深掘りは2段目まで（お題 → 深掘り → さらに深掘り） */
+export const DEEP_LEVELS = 2;
 export const BACKUP_FORMAT = 'job-change-app-backup';
 export const BACKUP_VERSION = 2;
 
@@ -41,7 +45,8 @@ export function normalizeInput(input) {
     ...richPair('memo', cleanRich(input.memo, input.memoMarks)),
     fields: normalizeFields(input.fields),
     // 面接で話すこと。形は自分で作る項目と同じ [{ id, title: お題, body: 話すこと, bodyMarks }]
-    prep: normalizeFields(input.prep),
+    // 各お題に deep（深掘り）が付くことがある
+    prep: normalizeFields(input.prep, { deep: true }),
   };
 }
 
@@ -50,21 +55,51 @@ function richPair(key, { text, marks }) {
   return { [key]: text, [`${key}Marks`]: marks };
 }
 
-/** 自分で作る項目を整形する（項目名も内容も空の項目は捨てる。id が無ければ振る） */
-export function normalizeFields(fields) {
+/**
+ * 自分で作る項目を整形する（項目名も内容も空の項目は捨てる。id が無ければ振る）。
+ * deep: true のとき（面接で話すこと）は、お題ごとの深掘りも整形して残す。
+ */
+export function normalizeFields(fields, { deep = false } = {}) {
   if (!Array.isArray(fields)) return [];
   const seen = new Set();
+  const uid = (v) => {
+    const id = typeof v === 'string' && v && !seen.has(v) ? v : newId();
+    seen.add(id);
+    return id;
+  };
   const out = [];
   for (const f of fields) {
     const title = String(f?.title ?? '').trim();
     const body = cleanRich(f?.body, f?.bodyMarks, { dropLeadingBlankLines: true });
-    if (!title && !body.text.trim()) continue;
-    const id = typeof f?.id === 'string' && f.id && !seen.has(f.id) ? f.id : newId();
-    seen.add(id);
-    out.push({ id, title, ...richPair('body', body) });
+    const dives = deep ? normalizeDeep(f?.deep, 1, uid) : [];
+    if (!title && !body.text.trim() && !dives.length) continue;
+    out.push({ id: uid(f?.id), title, ...richPair('body', body), ...(dives.length ? { deep: dives } : {}) });
   }
   return out;
 }
+
+/**
+ * 深掘り（質問と答えの組）を整形する。[{ id, q: 深掘り質問, a: 答え, aMarks, deep?: 2段目 }]
+ * 質問も答えも2段目も空の組は捨てる。3段目以降は持たない。深掘りが無いお題には deep を付けない（古いデータと同じ形）。
+ */
+function normalizeDeep(list, level, uid) {
+  if (!Array.isArray(list) || level > DEEP_LEVELS) return [];
+  const out = [];
+  for (const d of list) {
+    const q = String(d?.q ?? '').trim();
+    const a = cleanRich(d?.a, d?.aMarks, { dropLeadingBlankLines: true });
+    const kids = normalizeDeep(d?.deep, level + 1, uid);
+    if (!q && !a.text.trim() && !kids.length) continue;
+    out.push({ id: uid(d?.id), q, ...richPair('a', a), ...(kids.length ? { deep: kids } : {}) });
+  }
+  return out;
+}
+
+/** お題の深掘り一覧（無ければ空） */
+export const deepOf = (p) => (Array.isArray(p?.deep) ? p.deep : []);
+
+/** お題と、その深掘り（2段目まで）の文章をすべて並べる（検索用） */
+const prepTexts = (p) => [p.title, p.body, ...deepOf(p).flatMap((d) => [d.q, d.a, ...deepOf(d).flatMap((e) => [e.q, e.a])])];
 
 /** 会社の項目一覧（古いデータには fields が無いので空にする） */
 export const fieldsOf = (c) => (Array.isArray(c?.fields) ? c.fields : []);
@@ -98,8 +133,18 @@ export function validatePrep(prep) {
   for (const p of prep ?? []) {
     if (!p.title) errors[`prep:${p.id}`] = 'お題を入力してください';
     else if (p.title.length > PREP_TOPIC_MAX) errors[`prep:${p.id}`] = `お題は${PREP_TOPIC_MAX}文字以内にしてください`;
+    validateDeep(deepOf(p), errors);
   }
   return errors;
+}
+
+/** 深掘りの入力チェック。エラーは `deep:{id}` に入れる */
+function validateDeep(list, errors) {
+  for (const d of list) {
+    if (!d.q) errors[`deep:${d.id}`] = '深掘り質問を入力してください';
+    else if (d.q.length > DEEP_Q_MAX) errors[`deep:${d.id}`] = `深掘り質問は${DEEP_Q_MAX}文字以内にしてください`;
+    validateDeep(deepOf(d), errors);
+  }
 }
 
 /* ---------- 共通の面接メモ ---------- */
@@ -113,9 +158,12 @@ export function makeCommonNote(existing, prep, now = new Date()) {
   return { id: COMMON_NOTE_ID, prep, createdAt: existing?.createdAt ?? t, updatedAt: t };
 }
 
-/** 共通メモのお題を、会社ごとのメモにコピーする形にする（id は新しく振る） */
+/** 共通メモのお題を、会社ごとのメモにコピーする形にする（id は新しく振る。深掘りも一緒にコピーする） */
 export function copyPrepItem(item) {
-  return { title: item?.title ?? '', body: item?.body ?? '', bodyMarks: Array.isArray(item?.bodyMarks) ? item.bodyMarks.map((m) => ({ ...m })) : [] };
+  const marks = (ms) => (Array.isArray(ms) ? ms.map((m) => ({ ...m })) : []);
+  const copyDeep = (list) => deepOf({ deep: list }).map((d) => ({ q: d.q ?? '', a: d.a ?? '', aMarks: marks(d.aMarks), deep: copyDeep(d.deep) }));
+  const dives = copyDeep(item?.deep);
+  return { title: item?.title ?? '', body: item?.body ?? '', bodyMarks: marks(item?.bodyMarks), ...(dives.length ? { deep: dives } : {}) };
 }
 
 export function isHttpUrl(value) {
@@ -200,7 +248,7 @@ export function moveCompany(companies, id, toIndex) {
 export function filterCompanies(companies, { query = '', site = '' } = {}) {
   const q = query.trim().toLowerCase();
   const hit = (c) =>
-    [c.name, c.memo, ...[...fieldsOf(c), ...prepOf(c)].flatMap((f) => [f.title, f.body])].some((t) => String(t ?? '').toLowerCase().includes(q));
+    [c.name, c.memo, ...fieldsOf(c).flatMap((f) => [f.title, f.body]), ...prepOf(c).flatMap(prepTexts)].some((t) => String(t ?? '').toLowerCase().includes(q));
   return sortCompanies(companies.filter((c) => (!site || c.sites.includes(site)) && (!q || hit(c))));
 }
 
@@ -377,7 +425,7 @@ export function parseBackup(text) {
   if (data.notes !== undefined && !Array.isArray(data.notes)) throw new Error('共通の面接メモのデータが壊れています');
   const notes = (data.notes ?? []).map((raw) => {
     if (raw?.id !== COMMON_NOTE_ID) throw new Error('共通の面接メモのデータが壊れています');
-    const prep = normalizeFields(raw.prep);
+    const prep = normalizeFields(raw.prep, { deep: true });
     if (Object.keys(validatePrep(prep)).length) throw new Error('共通の面接メモのデータが壊れています');
     return { id: COMMON_NOTE_ID, prep, ...timestamps(raw) };
   });

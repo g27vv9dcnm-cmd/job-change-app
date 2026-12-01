@@ -13,6 +13,9 @@ import {
   PREP_TOPIC_MAX,
   usedFieldTitles,
   newId,
+  deepOf,
+  DEEP_Q_MAX,
+  DEEP_LEVELS,
   TITLE_MAX,
   SESSION_TYPES,
   filterCompanies,
@@ -247,6 +250,7 @@ function showErrors(errors, map) {
     error.textContent = errors[key] ?? '';
     if (errors[key]) {
       input.closest('.qa-row')?.classList.add('is-open'); // たたんでいても、まちがいのある項目は開く
+      openDeepAround(input);
       input.setAttribute('aria-invalid', 'true');
       first ??= input;
     } else {
@@ -254,6 +258,11 @@ function showErrors(errors, map) {
     }
   }
   first?.focus();
+}
+
+/** el を囲んでいる深掘り欄をすべて開く（閉じた深掘りの中の欄に移るとき用） */
+function openDeepAround(el) {
+  for (let box = el.closest('.deep-box'); box; box = box.parentElement?.closest('.deep-box')) box.openDeep?.();
 }
 
 /* ---------- 見ている項目から編集を開く ---------- */
@@ -1057,10 +1066,45 @@ function prepList(items, { action = null, empty = '未登録', fold = false } = 
         'li',
         { class: fold ? 'qa-item fold-item' : 'qa-item' },
         h('div', { class: 'qa-q prep-topic' }, h('span', { class: fold ? 'fold-hit' : null }, p.title), action ? action(p) : null),
-        h('div', { class: 'fold-body' }, p.body ? h('div', { class: 'qa-a' }, richView(p.body, p.bodyMarks)) : h('div', { class: 'muted small' }, '未記入')),
+        h(
+          'div',
+          { class: 'fold-body' },
+          p.body ? h('div', { class: 'qa-a' }, richView(p.body, p.bodyMarks)) : h('div', { class: 'muted small' }, '未記入'),
+          deepView(deepOf(p)),
+        ),
       ),
     ),
   );
+}
+
+/** 深掘りを読む表示。ボタンを押すと開く（開いた状態は覚えず、毎回閉じた状態から） */
+function deepView(list, level = 1) {
+  if (!list.length) return null;
+  const panel = h(
+    'ol',
+    { class: 'deep-list', hidden: true },
+    list.map((d) =>
+      h(
+        'li',
+        { class: 'deep-item' },
+        h('div', { class: 'deep-q' }, h('span', { class: 'deep-tag' }, level === 1 ? 'Q' : 'Q2'), h('span', {}, d.q || '（質問なし）')),
+        d.a ? h('div', { class: 'qa-a deep-a' }, richView(d.a, d.aMarks)) : h('div', { class: 'muted small' }, '未記入'),
+        level < DEEP_LEVELS ? deepView(deepOf(d), level + 1) : null,
+      ),
+    ),
+  );
+  const toggle = h('button', {
+    class: 'btn btn-small deep-toggle',
+    type: 'button',
+    'aria-expanded': 'false',
+    onclick: () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      box.classList.toggle('is-open', !panel.hidden);
+    },
+  }, deepLabel(level, list.length));
+  const box = h('div', { class: `deep-box deep-level-${level}` }, toggle, panel);
+  return box;
 }
 
 /* ---------- 共通の面接メモ ---------- */
@@ -1431,7 +1475,160 @@ const PREP_EDITOR = {
   addLabel: '＋ お題を追加',
   suggestions: ['自己紹介', '志望動機', '自己PR', '転職理由', '学生時代に力を入れたこと', '逆質問'],
   usedTitles: [],
+  deep: true,
 };
+
+/** 深掘りボタンの文字。数が0なら数字は出さない */
+const deepLabel = (level, n) => `${level === 1 ? '深掘り' : 'さらに深掘り'}${n ? `（${n}）` : ''}`;
+
+/**
+ * お題の「深掘り」欄（深掘り質問と答えの組）。普段は閉じていて、ボタンで開く。
+ * level 1 の組には、さらに level 2（さらに深掘り）を書ける。
+ */
+function deepEditor(initial, level = 1) {
+  const items = [];
+  const listEl = h('div', { class: 'deep-rows' });
+  const panel = h('div', { class: 'deep-panel', hidden: true });
+  const toggle = h('button', {
+    class: 'btn btn-small deep-toggle',
+    type: 'button',
+    'aria-expanded': 'false',
+    onclick: () => setOpen(panel.hidden),
+  });
+  const box = h('div', { class: `deep-box deep-level-${level}` }, toggle, panel);
+  function setOpen(v) {
+    panel.hidden = !v;
+    toggle.setAttribute('aria-expanded', String(v));
+    box.classList.toggle('is-open', v);
+    if (v) growAll(panel); // 閉じている間は高さを測れないので、開いたときに伸ばす
+  }
+  // まちがいのある欄や、✎で開いたときに、外から開けるようにする
+  box.openDeep = () => setOpen(true);
+
+  const redraw = () => {
+    listEl.replaceChildren(...items.map((it) => it.row));
+    items.forEach((it, i) => {
+      it.up.disabled = i === 0;
+      it.down.disabled = i === items.length - 1;
+    });
+    toggle.textContent = deepLabel(level, items.length);
+  };
+  const move = (it, d) => {
+    const i = items.indexOf(it);
+    const j = i + d;
+    if (j < 0 || j >= items.length) return;
+    [items[i], items[j]] = [items[j], items[i]];
+    redraw();
+    const btn = d < 0 ? it.up : it.down;
+    (btn.disabled ? (d < 0 ? it.down : it.up) : btn).focus();
+  };
+  const add = (d = {}, focus = false) => {
+    const qLabel = level === 1 ? '深掘り質問' : 'さらに深掘り質問';
+    const q = h('textarea', {
+      class: 'deep-q-input',
+      rows: '1',
+      maxlength: String(DEEP_Q_MAX),
+      placeholder: level === 1 ? '深掘り質問（例：なぜその仕事なのですか？）' : 'さらに深掘りされた質問',
+      'aria-label': qLabel,
+      autocomplete: 'off',
+      enterkeyhint: 'next',
+      value: d.q ?? '',
+      onkeydown: (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          a.area.focus(); // Enter で答えの欄へ進む
+        }
+      },
+      oninput: () => {
+        if (/[\r\n]/.test(q.value)) {
+          const at = q.selectionStart;
+          q.value = q.value.replace(/\r\n?|\n/g, ' ');
+          q.setSelectionRange(at, at);
+        }
+      },
+    });
+    const a = richEditor({ text: d.a ?? '', marks: d.aMarks, placeholder: '答え', label: '答え' });
+    a.area.classList.add('deep-a-input');
+    const error = h('div', { class: 'error', role: 'alert' });
+    const grip = h(
+      'button',
+      { class: 'icon-mini deep-grip', type: 'button', 'aria-label': `${qLabel}の並べ替え（押したまま上下に動かす。↑↓キーでも動かせます）`, title: '押したまま上下に動かして並べ替え' },
+      '⠿',
+    );
+    const up = h('button', { class: 'icon-mini', type: 'button', 'aria-label': '上へ', title: '上へ', onclick: () => move(it, -1) }, '↑');
+    const down = h('button', { class: 'icon-mini', type: 'button', 'aria-label': '下へ', title: '下へ', onclick: () => move(it, 1) }, '↓');
+    const del = h(
+      'button',
+      {
+        class: 'link-btn danger',
+        type: 'button',
+        onclick: () => {
+          const at = items.indexOf(it);
+          items.splice(at, 1);
+          redraw();
+          toast(`${qLabel}「${q.value.trim() || '質問なし'}」を消しました`, UNDO_MS, {
+            label: '元に戻す',
+            scope: 'view',
+            onClick: () => {
+              if (items.includes(it)) return;
+              items.splice(Math.min(at, items.length), 0, it);
+              setOpen(true);
+              redraw();
+              row.scrollIntoView({ block: 'center' });
+            },
+          });
+        },
+      },
+      'この深掘りを消す',
+    );
+    const kids = level < DEEP_LEVELS ? deepEditor(deepOf(d), level + 1) : null;
+    const id = d.id || newId();
+    const row = h(
+      'div',
+      { class: 'deep-row', 'data-focus': `deep:${id}` },
+      h('div', { class: 'qa-row-head' }, h('div', { class: 'row-move' }, grip, up, down), del),
+      h('span', { class: 'deep-tag' }, level === 1 ? 'Q' : 'Q2'),
+      q,
+      error,
+      a.el,
+      kids?.el,
+    );
+    const it = { id, row, q, a, error, up, down, kids };
+    items.push(it);
+    redraw();
+    if (focus) {
+      setOpen(true);
+      q.focus();
+    }
+  };
+
+  sortable(listEl, {
+    item: '.deep-row',
+    handle: '.deep-grip',
+    insets: sortInsets,
+    onMove: (from, to, rowEl, how) => {
+      const [it] = items.splice(from, 1);
+      items.splice(to, 0, it);
+      redraw();
+      if (how === 'key') rowEl.scrollIntoView({ block: 'nearest' });
+      rowEl.querySelector('.deep-grip')?.focus({ preventScroll: true });
+    },
+  });
+
+  panel.append(listEl, h('button', { class: 'btn btn-small btn-add deep-add', type: 'button', onclick: () => add({}, true) }, level === 1 ? '＋ 深掘りを追加' : '＋ さらに深掘りを追加'));
+  initial.forEach((d) => add(d));
+  redraw();
+  return {
+    el: box,
+    value: () =>
+      items.map((it) => {
+        const { text, marks } = it.a.value();
+        return { id: it.id, q: it.q.value, a: text, aMarks: marks, deep: it.kids ? it.kids.value() : [] };
+      }),
+    errorTargets: () =>
+      Object.assign({}, ...items.map((it) => ({ [`deep:${it.id}`]: { input: it.q, error: it.error }, ...(it.kids ? it.kids.errorTargets() : {}) }))),
+  };
+}
 
 /** ドラッグで並べ替えるためのつまみ（⠿）。押したまま上下に動かす。フォーカスして ↑↓ キーでも動かせる */
 function dragHandle(noun) {
@@ -1469,6 +1666,7 @@ function fieldsEditor(initial, opts = {}) {
     suggestions = FIELD_SUGGESTIONS,
     usedTitles = [],
     foldKey = null,
+    deep = false,
   } = opts;
   const rowsEl = h('div', { class: 'qa-rows' });
   // たたむ（タイトルだけ表示）。foldKey があるときだけ使う
@@ -1583,6 +1781,7 @@ function fieldsEditor(initial, opts = {}) {
     const syncFoldTitle = () => (foldTitle.textContent = title.value.trim() || `（${titleLabel}なし）`);
     title.addEventListener('input', syncFoldTitle);
     syncFoldTitle();
+    const dive = deep ? deepEditor(deepOf(f)) : null;
     const id = f.id || newId();
     const row = h(
       'div',
@@ -1592,8 +1791,9 @@ function fieldsEditor(initial, opts = {}) {
       title,
       error,
       body.el,
+      dive?.el,
     );
-    const entry = { id, row, title, body, error, up, down, foldTitle };
+    const entry = { id, row, title, body, error, up, down, foldTitle, dive };
     rows.push(entry);
     redraw();
     if (focus || addOpen) row.classList.add('is-open'); // たたんでいても、新しく足した項目は開いておく
@@ -1644,9 +1844,13 @@ function fieldsEditor(initial, opts = {}) {
     value: () =>
       rows.map((r) => {
         const { text, marks } = r.body.value();
-        return { id: r.id, title: r.title.value, body: text, bodyMarks: marks };
+        return { id: r.id, title: r.title.value, body: text, bodyMarks: marks, ...(r.dive ? { deep: r.dive.value() } : {}) };
       }),
-    errorTargets: () => Object.fromEntries(rows.map((r) => [`${key}:${r.id}`, { input: r.title, error: r.error }])),
+    errorTargets: () =>
+      Object.assign(
+        Object.fromEntries(rows.map((r) => [`${key}:${r.id}`, { input: r.title, error: r.error }])),
+        ...rows.map((r) => (r.dive ? r.dive.errorTargets() : {})),
+      ),
   };
 }
 

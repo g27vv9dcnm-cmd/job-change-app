@@ -364,7 +364,7 @@ export const getCommonPrep = () => prepOf(notes.get(COMMON_NOTE_ID));
 
 /** 共通の面接メモを保存する。消したお題はゴミ箱へ */
 export function updateCommonPrep(rawPrep) {
-  const prep = normalizeFields(rawPrep);
+  const prep = normalizeFields(rawPrep, { deep: true });
   const errors = validatePrep(prep);
   if (Object.keys(errors).length) throw new ValidationError(errors);
   const existing = notes.get(COMMON_NOTE_ID);

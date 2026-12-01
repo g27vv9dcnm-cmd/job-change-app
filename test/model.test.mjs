@@ -422,6 +422,70 @@ test('prep: normalized like fields, validated, searchable and kept in backups', 
   );
 });
 
+test('prep deep-dives: two levels, cleaned, validated, searchable, copied and kept in backups', () => {
+  const input = normalizeInput({
+    name: 'A社',
+    prep: [
+      {
+        id: 'p1',
+        title: '志望動機',
+        body: '話すこと',
+        deep: [
+          {
+            id: 'd1',
+            q: ' なぜITなのか ',
+            a: '\n現場の手作業を減らしたい',
+            aMarks: [{ s: 1, e: 3, t: 'red' }],
+            deep: [
+              { id: 'd2', q: '具体的には？', a: '積算の集計', deep: [{ q: '3段目は持たない', a: 'x' }] },
+              { q: '', a: '' }, // 空の組は捨てる
+            ],
+          },
+          { q: '', a: '', deep: [] },
+        ],
+      },
+      { id: 'p2', title: '自己PR', body: '', deep: [] },
+    ],
+  });
+  const [p1, p2] = input.prep;
+  assert.equal(p1.deep.length, 1);
+  assert.deepEqual(p1.deep[0], {
+    id: 'd1',
+    q: 'なぜITなのか',
+    a: '現場の手作業を減らしたい',
+    aMarks: [{ s: 0, e: 2, t: 'red' }], // 先頭の空行を消した分だけ色の範囲もずれる
+    deep: [{ id: 'd2', q: '具体的には？', a: '積算の集計', aMarks: [] }],
+  });
+  assert.equal('deep' in p2, false, '深掘りが無いお題は古いデータと同じ形');
+  assert.deepEqual(validate(input), {});
+
+  // 答えだけで質問が空ならエラー（2段目も）
+  const bad = normalizeInput({ name: 'A社', prep: [{ id: 'p', title: 'お題', deep: [{ id: 'x', q: '', a: '答えだけ', deep: [{ id: 'y', q: '', a: 'z' }] }] }] });
+  assert.equal(validate(bad)['deep:x'], '深掘り質問を入力してください');
+  assert.equal(validate(bad)['deep:y'], '深掘り質問を入力してください');
+  const long = normalizeInput({ name: 'A社', prep: [{ id: 'p', title: 'お題', deep: [{ id: 'x', q: 'あ'.repeat(201) }] }] });
+  assert.match(validate(long)['deep:x'], /200文字/);
+  // 深掘りだけあってお題が空のときも、お題のエラーになる（捨てない）
+  const noTopic = normalizeInput({ name: 'A社', prep: [{ id: 'p', title: '', deep: [{ q: 'q' }] }] });
+  assert.equal(validate(noTopic)['prep:p'], 'お題を入力してください');
+
+  // 検索は2段目の答えまで届く
+  const a = { ...mk({ id: 'a', name: 'A社' }), prep: input.prep };
+  assert.deepEqual(filterCompanies([a], { query: '積算の集計' }).map((c) => c.id), ['a']);
+
+  // コピーは id を外して深掘りごと写す
+  const copied = copyPrepItem(p1);
+  assert.equal(copied.deep[0].q, 'なぜITなのか');
+  assert.equal(copied.deep[0].deep[0].a, '積算の集計');
+  assert.equal(JSON.stringify(copied).includes('"id"'), false);
+  assert.notEqual(copied.deep[0].aMarks, p1.deep[0].aMarks);
+  assert.equal('deep' in copyPrepItem(p2), false);
+
+  const back = parseBackup(JSON.stringify(toBackup([a], [], new Date(), [{ id: 'common', prep: input.prep, createdAt: a.createdAt, updatedAt: a.updatedAt }])));
+  assert.deepEqual(back.companies[0].prep, input.prep);
+  assert.deepEqual(back.notes[0].prep, input.prep);
+});
+
 /* ---------- 共通の面接メモ ---------- */
 
 test('common prep: note shape, copy to a company and backup round trip', () => {

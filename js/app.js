@@ -1070,7 +1070,7 @@ function prepList(items, { action = null, empty = '未登録', fold = false } = 
           'div',
           { class: 'fold-body' },
           p.body ? h('div', { class: 'qa-a' }, richView(p.body, p.bodyMarks)) : h('div', { class: 'muted small' }, '未記入'),
-          deepView(deepOf(p)),
+          deepView(deepOf(p), 1, p.title),
         ),
       ),
     ),
@@ -1078,7 +1078,7 @@ function prepList(items, { action = null, empty = '未登録', fold = false } = 
 }
 
 /** 深掘りを読む表示。ボタンを押すと開く（開いた状態は覚えず、毎回閉じた状態から） */
-function deepView(list, level = 1) {
+function deepView(list, level = 1, name = '') {
   if (!list.length) return null;
   const panel = h(
     'ol',
@@ -1087,9 +1087,10 @@ function deepView(list, level = 1) {
       h(
         'li',
         { class: 'deep-item' },
-        h('div', { class: 'deep-q' }, h('span', { class: 'deep-tag' }, level === 1 ? 'Q' : 'Q2'), h('span', {}, d.q || '（質問なし）')),
+        h('div', { class: 'deep-q' }, h('span', { class: 'deep-tag' }, deepQName(level)), h('span', {}, d.q || '（質問なし）')),
+        h('span', { class: 'deep-tag' }, '答え'),
         d.a ? h('div', { class: 'qa-a deep-a' }, richView(d.a, d.aMarks)) : h('div', { class: 'muted small' }, '未記入'),
-        level < DEEP_LEVELS ? deepView(deepOf(d), level + 1) : null,
+        level < DEEP_LEVELS ? deepView(deepOf(d), level + 1, d.q) : null,
       ),
     ),
   );
@@ -1102,7 +1103,7 @@ function deepView(list, level = 1) {
       toggle.setAttribute('aria-expanded', String(!panel.hidden));
       box.classList.toggle('is-open', !panel.hidden);
     },
-  }, deepLabel(level, list.length));
+  }, deepLabel(level, list.length, name));
   const box = h('div', { class: `deep-box deep-level-${level}` }, toggle, panel);
   return box;
 }
@@ -1478,14 +1479,22 @@ const PREP_EDITOR = {
   deep: true,
 };
 
-/** 深掘りボタンの文字。数が0なら数字は出さない */
-const deepLabel = (level, n) => `${level === 1 ? '深掘り' : 'さらに深掘り'}${n ? `（${n}）` : ''}`;
+/** 長い名前は途中を「…」で省く */
+const shortName = (t, max = 16) => (t.length > max ? `${t.slice(0, max)}…` : t);
+/** 深掘りボタンの文字。数が0なら数字は出さない。name があれば「志望動機」の深掘り のようにする */
+const deepLabel = (level, n, name = '') => {
+  const base = level === 1 ? '深掘り' : 'さらに深掘り';
+  const nm = String(name ?? '').trim();
+  return `${nm ? `「${shortName(nm)}」の${base}` : base}${n ? `（${n}）` : ''}`;
+};
+/** 深掘り質問の欄の名前 */
+const deepQName = (level) => (level === 1 ? '深掘り質問' : 'さらに深掘り質問');
 
 /**
  * お題の「深掘り」欄（深掘り質問と答えの組）。普段は閉じていて、ボタンで開く。
  * level 1 の組には、さらに level 2（さらに深掘り）を書ける。
  */
-function deepEditor(initial, level = 1) {
+function deepEditor(initial, level = 1, nameOf = () => '') {
   const items = [];
   const listEl = h('div', { class: 'deep-rows' });
   const panel = h('div', { class: 'deep-panel', hidden: true });
@@ -1511,7 +1520,7 @@ function deepEditor(initial, level = 1) {
       it.up.disabled = i === 0;
       it.down.disabled = i === items.length - 1;
     });
-    toggle.textContent = deepLabel(level, items.length);
+    toggle.textContent = deepLabel(level, items.length, nameOf());
   };
   const move = (it, d) => {
     const i = items.indexOf(it);
@@ -1581,15 +1590,17 @@ function deepEditor(initial, level = 1) {
       },
       'この深掘りを消す',
     );
-    const kids = level < DEEP_LEVELS ? deepEditor(deepOf(d), level + 1) : null;
+    const kids = level < DEEP_LEVELS ? deepEditor(deepOf(d), level + 1, () => q.value) : null;
+    if (kids) q.addEventListener('input', () => kids.refresh()); // 質問を書き換えたら、さらに深掘りのボタン名も変える
     const id = d.id || newId();
     const row = h(
       'div',
       { class: 'deep-row', 'data-focus': `deep:${id}` },
       h('div', { class: 'qa-row-head' }, h('div', { class: 'row-move' }, grip, up, down), del),
-      h('span', { class: 'deep-tag' }, level === 1 ? 'Q' : 'Q2'),
+      h('span', { class: 'deep-tag' }, deepQName(level)),
       q,
       error,
+      h('span', { class: 'deep-tag' }, '答え'),
       a.el,
       kids?.el,
     );
@@ -1620,6 +1631,7 @@ function deepEditor(initial, level = 1) {
   redraw();
   return {
     el: box,
+    refresh: () => (toggle.textContent = deepLabel(level, items.length, nameOf())),
     value: () =>
       items.map((it) => {
         const { text, marks } = it.a.value();
@@ -1781,7 +1793,8 @@ function fieldsEditor(initial, opts = {}) {
     const syncFoldTitle = () => (foldTitle.textContent = title.value.trim() || `（${titleLabel}なし）`);
     title.addEventListener('input', syncFoldTitle);
     syncFoldTitle();
-    const dive = deep ? deepEditor(deepOf(f)) : null;
+    const dive = deep ? deepEditor(deepOf(f), 1, () => title.value) : null;
+    if (dive) title.addEventListener('input', () => dive.refresh()); // お題を書き換えたら、深掘りのボタン名も変える
     const id = f.id || newId();
     const row = h(
       'div',
